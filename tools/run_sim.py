@@ -1,23 +1,12 @@
 #!/usr/bin/env python
-"""Run the official simulation loop, recording what the perception pipeline and controller saw.
+"""Runs the normal simulator (mp2_simulator) but also saves what the models/controller did
+at every step, so I can debug runs later.
 
+usage (from the project root):
     python tools/run_sim.py test_data/*.json --out-dir runs/run1
 
-This calls `mp2_simulator.__main__.main()` itself, so the episode loop, trace CSVs and videos
-are exactly what the autograder produces. It only wraps a few functions to add:
-
-* `<out>/estimates/episode-<scenario>.csv`: one row per controller step with the YOLO box,
-  the lane model's probability, the raw distance estimate, the value the controller received,
-  the tracker's smoothed distance and rate, the acceleration command and the mode. Row k
-  lines up with row k of the trace CSV (same camera frame).
-* A longer CARLA client timeout (`--client-timeout`). The simulator sets 10 s, which
-  `load_world('Town06')` can exceed on a cold Colab disk.
-* Keep going after a crashed episode. The traceback goes to `<out>/errors/`; the summary tool
-  scores a missing trace as failing all five requirements, as the grader would.
-* `<out>/timing.csv`: wall-clock seconds per episode.
-* `--port`: connect to CARLA on another port than 2000 (shared HPC nodes).
-
-Run from the project root: the simulator loads the models through relative paths.
+Saves logs/ and vids/ like the normal simulator, plus estimates/ (per step: bbox, lane prob,
+distance estimate, tracker output, accel, mode), errors/ and timing.csv.
 """
 
 import argparse
@@ -34,17 +23,16 @@ import numpy as np
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("test_data", nargs="+", help="scenario JSON files")
+    parser.add_argument("test_data", nargs="+", help="scenario json files")
     parser.add_argument("--out-dir", required=True, type=lambda p: Path(p).absolute())
     parser.add_argument("--client-timeout", type=float, default=120.0,
-                        help="minimum CARLA client timeout in seconds")
-    parser.add_argument("--port", type=int, default=2000,
-                        help="CARLA RPC port (start the server with -carla-rpc-port=<port>); "
-                             "useful on shared HPC nodes where 2000 may be taken")
+                        help="min CARLA client timeout (s)")
+    parser.add_argument("--port", type=int, default=2000, help="CARLA port")
     return parser.parse_args()
 
 
-def patch_carla_timeout(minimum: float):
+def patch_carla_timeout(minimum):
+    # simulator uses a 10 s timeout, loading Town06 can take longer than that
     import carla
 
     original = carla.Client.set_timeout
@@ -55,14 +43,14 @@ def patch_carla_timeout(minimum: float):
     try:
         carla.Client.set_timeout = set_timeout
     except (AttributeError, TypeError):
-        print("warning: could not raise the CARLA client timeout", file=sys.stderr)
+        print("warning: could not change the CARLA timeout", file=sys.stderr)
 
 
 def main():
     args = parse_args()
     if not Path("mp2_distance_predictor").is_dir():
-        sys.exit("run this from the project root (the simulator loads models by relative path)")
-    out: Path = args.out_dir
+        sys.exit("run this from the project root")
+    out = args.out_dir
     for sub in ("logs", "vids", "estimates", "errors"):
         (out / sub).mkdir(parents=True, exist_ok=True)
 
@@ -71,9 +59,10 @@ def main():
     import mp2_simulator.simulator as simulator
     simulator.CONFIG["port"] = args.port
 
-    current = {}  # what happened in the current step
-    rows = []  # one dict per controller step of the current episode
+    current = {}  # info for the current step
+    rows = []  # all steps of the current episode
 
+    # wrap the predictors and controller to record their outputs
     original_lane_predict = sim_main.InLanePredictor.predict
 
     def lane_predict(self, image):
@@ -120,19 +109,20 @@ def main():
 
     def run_episode(sim, controller, dist_predictor, car_lane_predictor, *, log_file, video_file):
         rows.clear()
-        name = Path(log_file).stem  # episode-<scenario>
+        name = Path(log_file).stem
         start = time.time()
         status = "ok"
         try:
             original_run_episode(sim, controller, dist_predictor, car_lane_predictor,
                                  log_file=log_file, video_file=video_file)
-        except Exception:  # keep the remaining scenarios running, like separate grader runs
+        except Exception:
+            # save the error and continue with the next scenario
+            # (no trace file -> counted as failing everything, same as the grader)
             status = "crashed"
             sim.camera_buffer = []
-            Path(log_file).unlink(missing_ok=True)  # never leave a partial trace behind
+            Path(log_file).unlink(missing_ok=True)
             (out / "errors" / f"{name}.txt").write_text(traceback.format_exc())
-            print(f"!!! {name} crashed, traceback in {out / 'errors' / (name + '.txt')}",
-                  file=sys.stderr)
+            print(f"!!! {name} crashed, see {out / 'errors' / (name + '.txt')}", file=sys.stderr)
             traceback.print_exc()
         elapsed = time.time() - start
 
@@ -157,6 +147,7 @@ def main():
     sim_main.Controller.run_step = run_step
     sim_main.run_episode = run_episode
 
+    # run the normal simulator main
     sys.argv = ["mp2_simulator", *args.test_data,
                 "--log-dir", str(out / "logs"), "--vid-dir", str(out / "vids")]
     sim_main.main()

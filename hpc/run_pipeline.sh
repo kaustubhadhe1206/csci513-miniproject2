@@ -1,18 +1,10 @@
 #!/bin/bash
-# Full Mini-Project 2 pipeline on a CARC Discovery GPU node:
-# train both models -> run all scenarios NUM_RUNS times in CARLA -> official evaluation ->
-# summary/plots/calibration -> H.264 videos -> submission folder.
+# Runs everything on a CARC GPU node: train models -> run scenarios in CARLA -> evaluate
+# -> summary/plots -> submission folder.
+# Run from the project root after salloc (or with sbatch hpc/mp2.sbatch).
 #
-# Run from the project root on a GPU node (after salloc, or through hpc/mp2.sbatch), with the
-# carla-mp2 conda environment active and the apptainer/cuda/cudnn modules loaded.
-#
-# Settings (environment variables):
-#   NUM_RUNS=3                      how many times to run all scenarios (grader: 3, keeps best)
-#   SCENARIOS="test_data/*.json"    which scenarios
-#   RETRAIN=1                       0 = keep existing .h5 models
-#   CARLA_PORT=<auto>               RPC port; default derived from the Slurm job id
-#   MP2_CONTROLLER_PARAMS='{...}'   optional controller overrides for experiments (not graded)
-#   CARLA_SIF=/project2/jdeshmuk_786/carla-0.9.15_4.11.sif
+# options: NUM_RUNS=3  SCENARIOS="test_data/*.json"  RETRAIN=1  CARLA_PORT=...
+#          MP2_CONTROLLER_PARAMS='{"EGO_DECEL": 4.5}'  (testing only)
 set -eo pipefail
 
 cd "$(dirname "$0")/.."
@@ -22,8 +14,7 @@ NUM_RUNS=${NUM_RUNS:-3}
 SCENARIOS=${SCENARIOS:-test_data/*.json}
 RETRAIN=${RETRAIN:-1}
 CARLA_SIF=${CARLA_SIF:-/project2/jdeshmuk_786/carla-0.9.15_4.11.sif}
-# CARLA uses PORT, PORT+1 and PORT+2. Derive a port from the job id so two jobs sharing a
-# node do not collide.
+# pick a port from the job id so we don't clash with someone else's CARLA on the same node
 CARLA_PORT=${CARLA_PORT:-$((2000 + (${SLURM_JOB_ID:-0} % 1000) * 3))}
 
 RUN_ID=$(date +%Y%m%d-%H%M%S)_carc${SLURM_JOB_ID:+_$SLURM_JOB_ID}
@@ -31,10 +22,10 @@ OUT="$PROJECT_ROOT/runs/$RUN_ID"
 mkdir -p "$OUT"
 
 export MPLBACKEND=Agg
-export TF_FORCE_GPU_ALLOW_GROWTH=true   # share the GPU with CARLA
+export TF_FORCE_GPU_ALLOW_GROWTH=true   # so TF doesn't take all GPU memory from CARLA
 export TF_CPP_MIN_LOG_LEVEL=2
 export PYTHONUNBUFFERED=1
-# If TensorFlow's CUDA libraries came from pip (tensorflow[and-cuda]), make them findable.
+# needed if tensorflow[and-cuda] was installed with pip
 SITE=$(python -c "import site; print(site.getsitepackages()[0])")
 for d in "$SITE"/nvidia/*/lib; do
     [ -d "$d" ] && export LD_LIBRARY_PATH="$d:${LD_LIBRARY_PATH:-}"
@@ -60,13 +51,13 @@ cat > "$OUT/config.json" <<EOF
  "carla_port": $CARLA_PORT, "controller_overrides": ${MP2_CONTROLLER_PARAMS:-null}}
 EOF
 
-# ------------------------------------------------------------------ CARLA server
+# ---------- CARLA ----------
 start_carla() {
     stop_carla
     singularity exec --nv "$CARLA_SIF" bash /home/carla/CarlaUE4.sh \
         -nosound -vulkan -RenderOffScreen -carla-rpc-port="$CARLA_PORT" \
         >> "$OUT/carla_server.log" 2>&1 &
-    # Wait for the server, then pre-load Town06 with a long timeout (the simulator waits 10 s).
+    # wait until CARLA is up and load Town06 once (takes a while the first time)
     python - "$CARLA_PORT" <<'PYEOF'
 import sys, time
 import carla
@@ -93,35 +84,35 @@ stop_carla() {
 }
 trap stop_carla EXIT
 
-# ------------------------------------------------------------------ models
+# ---------- train models ----------
 if [ "$RETRAIN" = "1" ] || [ ! -f mp2_distance_predictor/in_lane_model.h5 ] \
         || [ ! -f mp2_distance_predictor/distance_model.h5 ]; then
     echo "== training models"
     (cd mp2_distance_predictor && python train_in_lane_model.py 2>&1 | grep -v '^Epoch')
     (cd mp2_distance_predictor && python train_distance_model.py 2>&1 | grep -v '^Epoch')
 fi
-for m in in_lane_model.h5 distance_model.h5; do   # README load check
+for m in in_lane_model.h5 distance_model.h5; do   # load check from the README
     python -c "from keras.models import load_model; load_model('mp2_distance_predictor/$m'); print('== loads OK: $m')"
 done
 mkdir -p "$OUT/models"
 cp mp2_distance_predictor/in_lane_model.h5 mp2_distance_predictor/distance_model.h5 "$OUT/models/"
 [ -d mp2_distance_predictor/training_logs ] && cp -r mp2_distance_predictor/training_logs "$OUT/models/"
 
-# ------------------------------------------------------------------ simulations
+# ---------- simulations ----------
 for i in $(seq 1 "$NUM_RUNS"); do
     echo "==================== run $i/$NUM_RUNS ===================="
     start_carla
     SECONDS=0
-    # $SCENARIOS is left unquoted on purpose so the shell expands the glob.
+    # no quotes around $SCENARIOS so the * gets expanded
     python tools/run_sim.py $SCENARIOS --out-dir "$OUT/run$i" --port "$CARLA_PORT" || true
     (cd "$OUT/run$i" && python -m mp2_evaluation logs/*.csv 2>&1 | tee evaluation.txt | tail -n 7) || true
     echo "== run $i took $((SECONDS / 60)) min"
     stop_carla
 done
 
-# ------------------------------------------------------------------ summary, videos, submission
+# ---------- summary, videos, submission ----------
 python tools/summarize.py --runs "$OUT"/run* --out "$OUT/summary" --scenarios "$SCENARIOS" \
-    | sed -n '/Grade per run/,/Smallest robustness/p'
+    | sed -n '/Grade per run/,/Closest to failing/p'
 
 if command -v ffmpeg > /dev/null; then
     for src in "$OUT"/run*/vids/*.mp4; do

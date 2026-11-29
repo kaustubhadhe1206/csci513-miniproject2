@@ -1,8 +1,6 @@
 #!/bin/bash
-# Unattended Mini-Project 2 pipeline on CARC Discovery.
-#   cd ~/csci513-miniproject2 && sbatch hpc/mp2.sbatch
-# Override settings at submit time, e.g.
-#   sbatch --export=ALL,NUM_RUNS=1,SCENARIOS='test_data/scenario3_*.json' hpc/mp2.sbatch
+# Batch job for the MP2 pipeline:  sbatch hpc/mp2.sbatch
+# e.g. sbatch --export=ALL,NUM_RUNS=1 hpc/mp2.sbatch
 #SBATCH --job-name=mp2-carla
 #SBATCH --account=jdeshmuk_786
 #SBATCH --partition=gpu

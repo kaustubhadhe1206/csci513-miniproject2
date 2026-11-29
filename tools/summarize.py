@@ -1,24 +1,12 @@
 #!/usr/bin/env python
-"""Score and analyse one or more simulation runs.
+"""Evaluates one or more runs and makes a summary + plots.
 
+usage:
     python tools/summarize.py --runs runs/run1 runs/run2 runs/run3 --out runs/summary
 
-Each run directory is what `tools/run_sim.py` writes (`logs/`, and optionally `estimates/`).
-Writes into `--out`:
-
-* `summary.md`: grade per run (the autograder keeps the best of three), fraction satisfied
-  per requirement, scenarios that flip between runs, perception accuracy, and the
-  plant measurements below.
-* `results.csv`: run, scenario, requirement, robustness, satisfied.
-* `calibration.json`: the plant as actually measured in CARLA: ego deceleration at the
-  strongest brake command (acc = -10), ego acceleration at full throttle, lead deceleration.
-  Use it to set `EGO_DECEL` and `LEAD_DECEL` in the controller.
-* `plots/`: a pass/fail heatmap per run, a perception scatter, and one time-series figure per
-  episode (true vs estimated vs tracked distance, speeds, acceleration command, mode).
-
-Requirements are evaluated with the official monitors in `mp2_evaluation`, so the robustness
-values are the ones the evaluator computes. A missing trace (crashed episode) fails all five,
-as it would under the grader.
+Uses the same STL checks as mp2_evaluation. Writes summary.md, results.csv,
+calibration.json (measured braking/acceleration of the cars) and plots/.
+A missing trace (crashed scenario) counts as failing all 5 requirements.
 """
 
 import argparse
@@ -53,7 +41,7 @@ def parse_args():
     return parser.parse_args()
 
 
-# --------------------------------------------------------------------------- loading
+# ---------- loading ----------
 
 def read_csv(path):
     with open(path, newline="") as f:
@@ -73,7 +61,7 @@ def read_csv(path):
 
 
 def evaluate_trace(path):
-    """Robustness at t=0 of each requirement, via the official monitors."""
+    """Robustness value of each requirement (same as mp2_evaluation)."""
     from mp2_evaluation import __main__ as ev
 
     trace = ev.extract_trace(path)
@@ -87,10 +75,10 @@ def evaluate_trace(path):
     return result
 
 
-# --------------------------------------------------------------------------- analysis
+# ---------- analysis ----------
 
 def plant_calibration(episodes):
-    """Measure the real vehicle response from traces + recorded commands."""
+    """Estimate how hard the cars actually brake/accelerate in CARLA."""
     brake, throttle, lead_acc, time_to_18 = [], {b: [] for b in range(0, 20, 5)}, [], []
     for ep in episodes:
         tr, est = ep["trace"], ep["estimates"]
@@ -108,7 +96,7 @@ def plant_calibration(episodes):
                 throttle[min(int(v[k] // 5) * 5, 15)].append(a)
         dl = np.diff(vl) / DT
         lead_acc.extend(dl[(vl[:-1] > 1.0) & np.isfinite(dl)].tolist())
-        # standstill -> 18 m/s at the start of the episode, if the ego kept full throttle
+        # time from 0 to 18 m/s at the start (full throttle)
         reach = np.flatnonzero(v >= 18.0)
         if len(reach) and (cmd[:min(reach[0], n)] >= 9.5).mean() > 0.9:
             time_to_18.append(reach[0] * DT)
@@ -171,7 +159,7 @@ def perception_stats(episodes):
     return stats, true_all, est_all
 
 
-# --------------------------------------------------------------------------- plots
+# ---------- plots ----------
 
 def _style(ax):
     ax.grid(color=GRID, lw=0.8)
@@ -203,7 +191,7 @@ def plot_heatmap(run_name, scenarios, rob, path):
     ax.tick_params(length=0)
     for side in ax.spines.values():
         side.set_visible(False)
-    ax.set_title(f"{run_name}: requirement satisfaction (cell text = robustness at t=0)",
+    ax.set_title(f"{run_name}: pass/fail (number = robustness)",
                  loc="left", fontsize=10, color=INK)
     fig.tight_layout()
     fig.savefig(path, dpi=130)
@@ -283,7 +271,7 @@ def plot_perception(true_all, est_all, path):
     ax.set_ylim(lim)
     ax.set_xlabel("true distance (m)", fontsize=8)
     ax.set_ylabel("estimated distance (m)", fontsize=8)
-    ax.set_title("Perception in closed loop (all runs)", loc="left", fontsize=10, color=INK)
+    ax.set_title("Estimated vs true distance (all runs)", loc="left", fontsize=10, color=INK)
     ax.legend(frameon=False, fontsize=8, loc="upper left")
     _style(ax)
     fig.tight_layout()
@@ -291,7 +279,7 @@ def plot_perception(true_all, est_all, path):
     plt.close(fig)
 
 
-# --------------------------------------------------------------------------- main
+# ---------- main ----------
 
 def main():
     args = parse_args()
@@ -358,10 +346,8 @@ def main():
                          out / "plots" / "episodes" / f"{ep['run']}_{ep['scenario']}.png")
 
     # summary.md
-    lines = ["# Mini-Project 2 simulation summary", ""]
-    lines += ["## Grade per run", "",
-              "Each requirement is worth 20% (fraction of scenarios satisfied). The autograder "
-              "runs three times and keeps the best run.", "",
+    lines = ["# MP2 results", ""]
+    lines += ["## Grade per run", "", "(each requirement = 20%, grader keeps the best of 3 runs)", "",
               "| run | grade | " + " | ".join(REQUIREMENTS) + " |",
               "|---|---|" + "---|" * len(REQUIREMENTS)]
     for run in all_rob:
@@ -376,22 +362,21 @@ def main():
              if not sat(best, sc, req)]
     lines += [f"- {sc}: `{req}` (robustness {'crash' if r is None else f'{r:.3f}'})"
               for sc, req, r in fails] or ["- none"]
-    lines += ["", "## Results that change between runs (add margin here)", ""]
+    lines += ["", "## Changes between runs", ""]
     lines += [f"- {sc}: `{req}` passes in {sum(v)}/{len(v)} runs" for sc, req, v in flaky] \
         or ["- none"]
 
-    lines += ["", "## Smallest robustness margins (closest to failing, best run)", "",
-              "(`forwardProgress` is left out: speed is a magnitude, so its margin is 0 "
-              "whenever the car stands still and it cannot fail.)", ""]
+    # forwardProgress is skipped here, its margin is always 0 when the car is stopped
+    lines += ["", "## Closest to failing (best run)", ""]
     margins = sorted(((r, sc, req) for sc in scenarios for req, r in all_rob[best][sc].items()
                       if r is not None and r >= 0 and math.isfinite(r)
                       and req != "forwardProgress"))[:8]
     lines += [f"- {sc}: `{req}` margin {r:.3f}" for r, sc, req in margins] or ["- n/a"]
 
-    lines += ["", "## Plant measured in CARLA", "", "```json", json.dumps(cal, indent=2), "```",
-              "", "Compare `ego_decel_at_full_brake_cmd` with `EGO_DECEL` and "
-              "`lead_max_decel_p1` with `LEAD_DECEL` in `mp2_controller/controller.py`.", ""]
-    lines += ["## Perception in closed loop", "", "```json", json.dumps(pstats, indent=2),
+    lines += ["", "## Measured braking / acceleration", "",
+              "(compare with EGO_DECEL and LEAD_DECEL in the controller)", "",
+              "```json", json.dumps(cal, indent=2), "```", ""]
+    lines += ["## Distance estimates during the runs", "", "```json", json.dumps(pstats, indent=2),
               "```", ""]
     (out / "summary.md").write_text("\n".join(lines))
     print("\n".join(lines))

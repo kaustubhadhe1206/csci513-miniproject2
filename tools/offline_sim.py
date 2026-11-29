@@ -1,25 +1,12 @@
-"""Approximate closed-loop sanity check of the controller, without CARLA.
+"""Quick test of the controller without CARLA (simple car models, not exact).
 
-    python tools/offline_sim.py                 # all 15 scenarios, 20 noise seeds each
-    python tools/offline_sim.py --seeds 50 -v   # more seeds, print every failure
+    python tools/offline_sim.py            # all scenarios, 20 random seeds each
+    python tools/offline_sim.py -v         # also print every failure
 
-The ego and lead use rough point-mass longitudinal models driven by the same
-throttle/brake mapping as the simulator, and the lead replays the scenario's recorded
-throttle/brake. The five requirements are checked with plain-Python versions of the STL
-formulas in `mp2_evaluation`.
-
-Perception, two modes:
-* data-driven (default when Keras and both trained .h5 models are available): a true
-  distance is mapped to the dataset frame with the nearest ground-truth distance, and the
-  trained models' actual outputs for that YOLO box are used (lane decision + distance).
-  This reproduces the real error size and its staircase-like correlation in time.
-  Detection rates by distance come from the dataset (all <60 m, ~65% at 60-80 m, none >85 m).
-* geometric (`--geometric`, or fallback): the estimate is quantised like the pixel grid
-  (1 px of box height is ~4 m at 40 m), noisy, missing at long range, and the lane model
-  randomly drops frames. This is harsher than the real pipeline.
-
-This only checks the controller's logic. The vehicle constants are guesses, so treat the
-numbers as a smoke test; CARLA runs (see the Colab notebook) are the real test.
+The lead replays the throttle/brake from the scenario files. Distance estimates come from
+the dataset run through the trained models (or a simple pixel model with --geometric).
+Checks the same 5 requirements as mp2_evaluation. Only useful to catch controller bugs,
+the real test is running in CARLA.
 """
 
 import argparse
@@ -40,7 +27,7 @@ sys.path.insert(0, ROOT)
 
 
 def _import_controller():
-    """Import the controller, stubbing the simulator module when CARLA isn't installed."""
+    """Import the controller (with a fake simulator module if carla is not installed)."""
     try:
         return importlib.import_module("mp2_controller.controller")
     except ImportError:
@@ -95,7 +82,7 @@ DETECT_RATE = [(60.0, 1.0), (80.0, 0.65), (85.0, 0.25), (float("inf"), 0.0)]
 
 
 class EmpiricalPerception:
-    """Perception replayed from the dataset through the trained models."""
+    """Distance estimates taken from the dataset + trained models."""
 
     def __init__(self):
         import ast
@@ -126,13 +113,13 @@ class EmpiricalPerception:
             return float("inf")
         i = int(np.clip(np.searchsorted(self.true, d), 1, len(self.true) - 1))
         j = i if abs(self.true[i] - d) < abs(self.true[i - 1] - d) else i - 1
-        if abs(self.true[j] - d) > 2.0:  # outside the data: fall back to a noisy guess
+        if abs(self.true[j] - d) > 2.0:  # no data here, just add noise
             return d * (1.0 + rng.normal(0.0, 0.03))
         return float(self.estimate[j] + (d - self.true[j]))
 
 
 def perceive(d, rng):
-    """Geometric emulation of the pipeline's distance estimate (inf = nothing)."""
+    """Simple pixel-based distance estimate (inf = nothing detected)."""
     if not math.isfinite(d):
         return float("inf")
     p_detect = 1.0 if d < 70 else max(0.0, (95.0 - d) / 25.0)
@@ -157,7 +144,7 @@ def run_episode(scenario, rng, perception=None):
         d = x_lead - x_ego
         acc_cmd, mode = controller.run_step(Observation(v_ego, V_DES, perception(d, rng)))
         acc_cmd = float(np.clip(acc_cmd, -10, 10))
-        # first-order lag on the ego's response
+        # car does not react instantly
         a_ego += (ego_accel(v_ego, acc_cmd) - a_ego) * min(DT / 0.3, 1.0)
         v_ego = max(v_ego + a_ego * DT, 0.0)
         x_ego += v_ego * DT

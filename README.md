@@ -246,27 +246,16 @@ The autograder copies the first three files into a clean copy of this project, t
 - The two training scripts are not executed. We ask for them so that we can see how each model was produced.
 - If you worked on the HPC, see "Downloading your files for submission" in [HPC-Instructions.md](HPC-Instructions.md) for how to copy the files to your own machine.
 
-## Running on Google Colab (this repository)
+## Running on Google Colab / CARC
 
-`colab/MP2_Colab_Pipeline.ipynb` runs everything on a Colab GPU (T4 or A100) and saves the
-results to Google Drive: it clones this repository, installs CARLA 0.9.15 (+ AdditionalMaps for
-`Town06`) and a Python 3.10 environment, trains both models, runs all 15 scenarios several
-times, evaluates them with `mp2_evaluation`, and writes a summary, plots, H.264 videos and the
-five submission files to `MyDrive/CSCI513_MP2/runs/<run id>/`. Setup steps (uploading
-`yolo.h5` to Drive once, `REPO_URL`, an optional `GITHUB_TOKEN` secret for a private
-repository) are listed at the top of the notebook.
+- Colab: open `colab/MP2_Colab_Pipeline.ipynb` (GPU runtime). It installs CARLA, trains the
+  models, runs the scenarios and saves results to Google Drive (`MyDrive/CSCI513_MP2`).
+  Put `yolo.h5` in that Drive folder first.
+- CARC: see [CARC-Pipeline.md](CARC-Pipeline.md) (`sbatch hpc/mp2.sbatch`).
 
-To run the same pipeline on USC CARC Discovery instead (interactive `salloc` or a batch job
-with `sbatch hpc/mp2.sbatch`), follow [CARC-Pipeline.md](CARC-Pipeline.md).
+Extra scripts in `tools/` (not submitted):
+- `run_sim.py`: runs the simulator and also saves per-step estimates/commands
+- `summarize.py`: grades runs, plots each episode, measures braking/acceleration
+- `offline_sim.py`: quick controller test without CARLA
 
-Helper scripts in `tools/` (not part of the submission):
-
-| Script | Purpose |
-|---|---|
-| `tools/run_sim.py` | Runs the official `mp2_simulator` loop and also records, per step, the YOLO box, lane probability, distance estimate, tracker state, acceleration command and mode (`estimates/`). It raises the CARLA client timeout and continues after a crashed scenario. |
-| `tools/summarize.py` | Scores runs with the official STL monitors (pass/fail and robustness), lists scenarios that flip between runs, measures the plant in CARLA (ego braking at -10, full-throttle acceleration, lead braking), and plots each episode. |
-| `tools/offline_sim.py` | Approximate closed-loop check of the controller without CARLA (rough vehicle models, perception replayed from the dataset through the trained models). |
-
-The controller's tuning constants are in `PARAMS` at the top of `mp2_controller/controller.py`.
-For experiments they can be overridden with the `MP2_CONTROLLER_PARAMS` environment variable
-(JSON). Grading always uses the defaults in the file.
+Controller values are in `PARAMS` in `mp2_controller/controller.py`.
