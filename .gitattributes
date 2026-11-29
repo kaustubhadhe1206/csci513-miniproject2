@@ -1,0 +1,4 @@
+# Shell and Slurm scripts must keep Unix line endings, even when checked out on Windows
+# and copied to CARC with scp.
+*.sh     text eol=lf
+*.sbatch text eol=lf

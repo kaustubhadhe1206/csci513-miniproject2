@@ -15,6 +15,7 @@ are exactly what the autograder produces. It only wraps a few functions to add:
 * Keep going after a crashed episode. The traceback goes to `<out>/errors/`; the summary tool
   scores a missing trace as failing all five requirements, as the grader would.
 * `<out>/timing.csv`: wall-clock seconds per episode.
+* `--port`: connect to CARLA on another port than 2000 (shared HPC nodes).
 
 Run from the project root: the simulator loads the models through relative paths.
 """
@@ -37,6 +38,9 @@ def parse_args():
     parser.add_argument("--out-dir", required=True, type=lambda p: Path(p).absolute())
     parser.add_argument("--client-timeout", type=float, default=120.0,
                         help="minimum CARLA client timeout in seconds")
+    parser.add_argument("--port", type=int, default=2000,
+                        help="CARLA RPC port (start the server with -carla-rpc-port=<port>); "
+                             "useful on shared HPC nodes where 2000 may be taken")
     return parser.parse_args()
 
 
@@ -64,6 +68,8 @@ def main():
 
     patch_carla_timeout(args.client_timeout)
     import mp2_simulator.__main__ as sim_main
+    import mp2_simulator.simulator as simulator
+    simulator.CONFIG["port"] = args.port
 
     current = {}  # what happened in the current step
     rows = []  # one dict per controller step of the current episode

@@ -256,6 +256,9 @@ five submission files to `MyDrive/CSCI513_MP2/runs/<run id>/`. Setup steps (uplo
 `yolo.h5` to Drive once, `REPO_URL`, an optional `GITHUB_TOKEN` secret for a private
 repository) are listed at the top of the notebook.
 
+To run the same pipeline on USC CARC Discovery instead (interactive `salloc` or a batch job
+with `sbatch hpc/mp2.sbatch`), follow [CARC-Pipeline.md](CARC-Pipeline.md).
+
 Helper scripts in `tools/` (not part of the submission):
 
 | Script | Purpose |
