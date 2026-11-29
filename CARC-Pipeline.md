@@ -58,7 +58,7 @@ GitHub personal access token as the password, or an SSH key added to GitHub.
 
 ```shell
 $ cd ~
-$ git clone https://github.com/<your-github-user>/csci513-miniproject2.git
+$ git clone https://github.com/kaustubhadhe1206/csci513-miniproject2.git
 ```
 
 To update it later:
