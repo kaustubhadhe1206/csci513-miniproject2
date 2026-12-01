@@ -85,7 +85,14 @@ def main():
 
     def run_step(self, obs):
         acc, mode = original_run_step(self, obs)
+        # tracked gap/rate: works with our controller (self.tracker) and Linxuan's (self.lead)
+        tracked_distance, tracked_rate = float("nan"), float("nan")
         tracker = getattr(self, "tracker", None)
+        lead = getattr(self, "lead", None)
+        if tracker is not None and tracker.distance is not None:
+            tracked_distance, tracked_rate = tracker.distance, tracker.rate
+        elif lead is not None and getattr(lead, "active", False):
+            tracked_distance, tracked_rate = lead.gap, lead.speed - obs.ego_velocity
         bbox = current.get("bbox")
         rows.append({
             "step": len(rows),
@@ -95,9 +102,8 @@ def main():
             "p_in_lane": current.get("p_in_lane", float("nan")),
             "bbox_xmin": bbox[0] if bbox else "", "bbox_ymin": bbox[1] if bbox else "",
             "bbox_xmax": bbox[2] if bbox else "", "bbox_ymax": bbox[3] if bbox else "",
-            "tracked_distance": (tracker.distance if tracker is not None
-                                 and tracker.distance is not None else float("nan")),
-            "tracked_rate": getattr(tracker, "rate", float("nan")) if tracker else float("nan"),
+            "tracked_distance": tracked_distance,
+            "tracked_rate": tracked_rate,
             "ego_velocity": obs.ego_velocity,
             "accel_cmd": float(acc),
             "mode": mode.value,
